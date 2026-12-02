@@ -53,3 +53,4 @@ class Task(Base):
         cascade="all, delete-orphan",
         order_by="Subtask.position",
     )
+    plan_activities: Mapped[list["PlanActivity"]] = relationship(back_populates="task")

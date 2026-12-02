@@ -100,7 +100,7 @@ def get_project(db: Session, project_id: str, owner_id: str):
     if project is not None:
         return project
 
-    raise HTTPException(status_code=404, detail="Project not found")
+    raise HTTPException(status_code=404, detail="Goal not found")
 
 
 def update_project(db: Session, project_id: str, project_data: ProjectUpdate, owner_id: str):
@@ -110,7 +110,7 @@ def update_project(db: Session, project_id: str, project_data: ProjectUpdate, ow
     stage_ids = {stage.id for stage in project.stages}
     for field in ("initial_stage_id", "final_stage_id"):
         if field in changes and changes[field] not in stage_ids:
-            raise HTTPException(status_code=422, detail=f"{field} must belong to this project")
+            raise HTTPException(status_code=422, detail=f"{field} must belong to this goal")
     initial_id = changes.get("initial_stage_id", project.initial_stage_id)
     final_id = changes.get("final_stage_id", project.final_stage_id)
     if initial_id == final_id and len(stage_ids) > 1:
@@ -144,7 +144,7 @@ def update_project(db: Session, project_id: str, project_data: ProjectUpdate, ow
 def reorder_project_stages(db: Session, project_id: str, stage_ids: list[str], owner_id: str):
     project = get_project(db, project_id, owner_id)
     if len(stage_ids) != len(project.stages) or set(stage_ids) != {stage.id for stage in project.stages}:
-        raise HTTPException(status_code=422, detail="Include every project stage exactly once")
+        raise HTTPException(status_code=422, detail="Include every goal stage exactly once")
     positions = {stage_id: position for position, stage_id in enumerate(stage_ids)}
     for stage in project.stages:
         stage.position = positions[stage.id]
@@ -187,16 +187,16 @@ def delete_project_stage(
     if stage is None:
         raise HTTPException(status_code=404, detail="Stage not found")
     if len(project.stages) <= 1:
-        raise HTTPException(status_code=409, detail="A project must have at least one stage")
+            raise HTTPException(status_code=409, detail="A goal must have at least one stage")
 
     task_count = db.scalar(select(func.count(Task.id)).where(Task.stage_id == stage.id)) or 0
     target_stage = None
     if task_count:
         if target_stage_id is None:
-            raise HTTPException(status_code=409, detail="Choose another stage for the tasks in this stage")
+            raise HTTPException(status_code=409, detail="Choose another stage for the steps in this stage")
         target_stage = next((item for item in project.stages if item.id == target_stage_id), None)
         if target_stage is None or target_stage.id == stage.id:
-            raise HTTPException(status_code=422, detail="Choose a different stage in this project")
+            raise HTTPException(status_code=422, detail="Choose a different stage in this goal")
         db.execute(
             update(Task).where(Task.stage_id == stage.id).values(stage_id=target_stage.id)
         )
@@ -221,7 +221,7 @@ def delete_project(db: Session, project_id: str, owner_id: str):
     if has_tasks:
         raise HTTPException(
             status_code=409,
-            detail="Delete the project's tasks before deleting the project",
+            detail="Move or delete the goal's steps before deleting the goal",
         )
 
     db.delete(project)

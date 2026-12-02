@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from starlette.responses import Response
 
-from app.api import assistant, auth, google_auth, oauth, projects, tasks
+from app.api import assistant, auth, daily_experience_import, google_auth, oauth, plan, projects, reflections, tasks
 from app.config import FRONTEND_ORIGINS
 from app.mcp.server import mcp
 
@@ -34,13 +34,16 @@ app.include_router(google_auth.router)
 app.include_router(oauth.router)
 app.include_router(projects.router)
 app.include_router(tasks.router)
+app.include_router(plan.router)
+app.include_router(reflections.router)
+app.include_router(daily_experience_import.router)
 app.include_router(assistant.router)
 
 
 @app.middleware("http")
 async def prevent_auth_response_caching(request: Request, call_next) -> Response:
     response = await call_next(request)
-    if request.url.path.startswith("/auth/"):
+    if request.url.path.startswith(("/auth/", "/plan/", "/reflections/", "/daily-experience/")):
         response.headers["Cache-Control"] = "no-store"
     return response
 

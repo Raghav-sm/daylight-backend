@@ -20,10 +20,10 @@ def _resolve_project(db: Session, owner_id: str, name: str) -> tuple[Project | N
     if len(matches) == 1:
         return matches[0], None
     if not matches:
-        return None, {"ok": False, "message": f"No project named '{name}' was found."}
+        return None, {"ok": False, "message": f"No goal named '{name}' was found."}
     return None, {
         "ok": False,
-        "message": "More than one project has that name. Ask the user which one they mean.",
+        "message": "More than one goal has that name. Ask the user which one they mean.",
         "matches": [{"id": item.id, "name": item.name} for item in matches],
     }
 
@@ -125,11 +125,11 @@ def move_task_action(
         ]
     if not task_matches:
         qualifier = f" in the '{current_stage}' stage" if current_stage else ""
-        return {"ok": False, "message": f"No task titled '{task_title}'{qualifier} was found in {project.name}."}
+        return {"ok": False, "message": f"No step titled '{task_title}'{qualifier} was found in {project.name}."}
     if len(task_matches) > 1:
         return {
             "ok": False,
-            "message": "Several tasks have that title. Ask the user to identify the task by its current stage or other detail.",
+            "message": "Several steps have that title. Ask the user to identify the step by its current stage or other detail.",
             "matches": [
                 {"id": task.id, "title": task.title, "stage": task.stage.name if task.stage else None}
                 for task in task_matches

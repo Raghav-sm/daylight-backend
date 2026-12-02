@@ -50,8 +50,8 @@ def _scope_items(scopes: list[str]) -> str:
             f"""<li class="perm-item">
               <span class="perm-icon perm-icon-read">{_READ_ICON_SVG}</span>
               <div class="perm-copy">
-                <div class="perm-title">Read projects and tasks</div>
-                <div class="perm-desc">View your project list, workflow stages, and task details.</div>
+                <div class="perm-title">Read goals and steps</div>
+                <div class="perm-desc">View your goals, workflow stages, and step details.</div>
               </div>
               <span class="scope-tag">read</span>
             </li>"""
@@ -61,8 +61,8 @@ def _scope_items(scopes: list[str]) -> str:
             f"""<li class="perm-item">
               <span class="perm-icon perm-icon-write">{_WRITE_ICON_SVG}</span>
               <div class="perm-copy">
-                <div class="perm-title">Create and move tasks</div>
-                <div class="perm-desc">Add new tasks to your projects and move them across stages.</div>
+                <div class="perm-title">Create and move steps</div>
+                <div class="perm-desc">Add new steps to your goals and move them across stages.</div>
               </div>
               <span class="scope-tag">write</span>
             </li>"""

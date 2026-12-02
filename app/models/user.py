@@ -32,3 +32,9 @@ class User(Base):
     google_identities: Mapped[list["GoogleIdentity"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
+    plan_activities: Mapped[list["PlanActivity"]] = relationship(
+        back_populates="owner", cascade="all, delete-orphan"
+    )
+    daily_reflections: Mapped[list["DailyReflection"]] = relationship(
+        back_populates="owner", cascade="all, delete-orphan"
+    )

@@ -16,13 +16,13 @@ def build_tools(owner_id: str):
 
     @tool
     def list_projects() -> list[dict]:
-        """List the signed-in user's projects, stages, and task counts."""
+        """List the signed-in user's goals, stages, and step counts."""
         with SessionLocal() as db:
             return list_projects_action(db, owner_id)
 
     @tool
     def list_project_tasks(project_name: str) -> dict:
-        """List tasks in one of the signed-in user's projects by its exact project name."""
+        """List steps in one of the signed-in user's goals by its exact goal name."""
         with SessionLocal() as db:
             return list_project_tasks_action(db, owner_id, project_name)
 
@@ -33,7 +33,7 @@ def build_tools(owner_id: str):
         notes: str = "",
         priority: Literal["none", "low", "medium", "high"] = "none",
     ) -> dict:
-        """Create a task in one of the user's projects. Use the exact project name from list_projects."""
+        """Create a step in one of the user's goals. Use the exact goal name from list_projects."""
         with SessionLocal() as db:
             return create_task_action(db, owner_id, project_name, title, notes, priority)
 
@@ -44,7 +44,7 @@ def build_tools(owner_id: str):
         stage_name: str,
         current_stage: str | None = None,
     ) -> dict:
-        """Move one task to a stage using exact project, task, and stage names; use current_stage to distinguish duplicates."""
+        """Move one step to a stage using exact goal, step, and stage names; use current_stage to distinguish duplicates."""
         with SessionLocal() as db:
             return move_task_action(db, owner_id, project_name, task_title, stage_name, current_stage)
 

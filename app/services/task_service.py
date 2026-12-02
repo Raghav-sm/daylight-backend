@@ -33,13 +33,13 @@ def create_task(db: Session, project_id: str, owner_id: str, task_data: TaskCrea
         ).first()
     )
     if project is None:
-        raise HTTPException(status_code=404, detail="Project not found")
+        raise HTTPException(status_code=404, detail="Goal not found")
 
     stage = None
     if task_data.stage_id is not None:
         stage = db.get(Stage, task_data.stage_id)
         if stage is None or stage.project_id != project_id:
-            raise HTTPException(status_code=422, detail="Stage does not belong to this project")
+            raise HTTPException(status_code=422, detail="Stage does not belong to this goal")
     else:
         stage = _find_stage(project, completed=False)
 
@@ -75,7 +75,7 @@ def get_tasks(db: Session, owner_id: str):
 
 def get_project_tasks(db: Session, project_id: str, owner_id: str):
     if db.scalar(select(Project.id).where(Project.id == project_id, Project.owner_id == owner_id)) is None:
-        raise HTTPException(status_code=404, detail="Project not found")
+        raise HTTPException(status_code=404, detail="Goal not found")
 
     statement = (
         select(Task)
@@ -88,7 +88,7 @@ def get_project_tasks(db: Session, project_id: str, owner_id: str):
 
 def get_project_task_summaries(db: Session, project_id: str, owner_id: str) -> list[TaskSummary]:
     if db.scalar(select(Project.id).where(Project.id == project_id, Project.owner_id == owner_id)) is None:
-        raise HTTPException(status_code=404, detail="Project not found")
+        raise HTTPException(status_code=404, detail="Goal not found")
 
     subtask_counts = (
         select(
@@ -147,7 +147,7 @@ def get_task(db: Session, task_id: str, owner_id: str):
     if task is not None:
         return task
 
-    raise HTTPException(status_code=404, detail="Task not found")
+    raise HTTPException(status_code=404, detail="Step not found")
 
 
 def _replace_subtasks(db: Session, task: Task, submitted_subtasks: list[dict]):
@@ -162,7 +162,7 @@ def _replace_subtasks(db: Session, task: Task, submitted_subtasks: list[dict]):
 
         if subtask_id is not None:
             if subtask_id in seen_ids:
-                raise HTTPException(status_code=422, detail="Duplicate subtask id")
+                raise HTTPException(status_code=422, detail="Duplicate checklist item id")
             seen_ids.add(subtask_id)
 
             if subtask_id in existing_by_id:
@@ -180,7 +180,7 @@ def _replace_subtasks(db: Session, task: Task, submitted_subtasks: list[dict]):
                 if owned_elsewhere is not None:
                     raise HTTPException(
                         status_code=422,
-                        detail="Subtask belongs to another task",
+                        detail="Checklist item belongs to another step",
                     )
                 subtask = Subtask(
                     id=subtask_id,
@@ -217,7 +217,7 @@ def update_task(db: Session, task_id: str, owner_id: str, task_updates: TaskUpda
         .where(Project.id == new_project_id, Project.owner_id == owner_id)
     ).first()
     if project is None:
-        raise HTTPException(status_code=404, detail="Project not found")
+        raise HTTPException(status_code=404, detail="Goal not found")
 
     if stage_was_sent and completed_was_sent and requested_stage_id is not None:
         stage = db.get(Stage, requested_stage_id)
@@ -255,7 +255,7 @@ def update_task(db: Session, task_id: str, owner_id: str, task_updates: TaskUpda
     if stage_was_sent and requested_stage_id is not None:
         stage = db.get(Stage, requested_stage_id)
         if stage is None or stage.project_id != new_project_id:
-            raise HTTPException(status_code=422, detail="Stage does not belong to this project")
+            raise HTTPException(status_code=422, detail="Stage does not belong to this goal")
         task.stage_id = stage.id
         task.completed = stage.id == project.final_stage_id
     elif stage_was_sent:
@@ -279,7 +279,7 @@ def update_task(db: Session, task_id: str, owner_id: str, task_updates: TaskUpda
         db.commit()
     except Exception:
         db.rollback()
-        raise HTTPException(status_code=500, detail="Could not save task") from None
+        raise HTTPException(status_code=500, detail="Could not save step") from None
     db.expire(task, ["stage"])
     return get_task(db, task.id, owner_id)
 

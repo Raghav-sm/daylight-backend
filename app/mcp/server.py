@@ -22,7 +22,7 @@ auth = RemoteAuthProvider(
 )
 mcp = FastMCP(
     "Daylight",
-    instructions="Manage the signed-in user's Daylight projects and tasks.",
+    instructions="Manage the signed-in user's Daylight goals and steps.",
     website_url=FRONTEND_PUBLIC_URL,
     icons=[
         Icon(src=f"{BACKEND_PUBLIC_URL}/icon.png", mimeType="image/png", sizes=["180x180"]),
@@ -41,7 +41,7 @@ def _identity(required_scope: str) -> str:
 
 @mcp.tool
 def list_projects() -> list[dict]:
-    """List the signed-in user's projects, stages, and task counts."""
+    """List the signed-in user's goals, stages, and step counts."""
     owner_id = _identity("daylight:read")
     with SessionLocal() as db:
         return list_projects_action(db, owner_id)
@@ -49,7 +49,7 @@ def list_projects() -> list[dict]:
 
 @mcp.tool
 def list_project_tasks(project_name: str) -> dict:
-    """List tasks in one of the signed-in user's projects by exact project name."""
+    """List steps in one of the signed-in user's goals by exact goal name."""
     owner_id = _identity("daylight:read")
     with SessionLocal() as db:
         return list_project_tasks_action(db, owner_id, project_name)
@@ -57,7 +57,7 @@ def list_project_tasks(project_name: str) -> dict:
 
 @mcp.tool
 def create_task(project_name: str, title: str, notes: str = "", priority: str = "none") -> dict:
-    """Create a task in one of the signed-in user's projects."""
+    """Create a step in one of the signed-in user's goals."""
     owner_id = _identity("daylight:write")
     with SessionLocal() as db:
         return create_task_action(db, owner_id, project_name, title, notes, priority)
@@ -65,7 +65,7 @@ def create_task(project_name: str, title: str, notes: str = "", priority: str = 
 
 @mcp.tool
 def move_task(project_name: str, task_title: str, stage_name: str, current_stage: str | None = None) -> dict:
-    """Move a task to a stage in the signed-in user's project."""
+    """Move a step to a stage in one of the signed-in user's goals."""
     owner_id = _identity("daylight:write")
     with SessionLocal() as db:
         return move_task_action(db, owner_id, project_name, task_title, stage_name, current_stage)
