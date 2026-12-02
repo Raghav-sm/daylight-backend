@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.models import Project, Stage, Subtask, Task
 from app.schemas.task import TaskCreate, TaskSummary, TaskUpdate
+from app.services import project_service
 
 
 def _find_stage(project: Project, *, completed: bool) -> Stage | None:
@@ -24,7 +25,8 @@ def _apply_completion_timestamp(task: Task) -> None:
         task.completed_at = None
 
 
-def create_task(db: Session, project_id: str, owner_id: str, task_data: TaskCreate):
+def create_task(db: Session, project_id: str, owner_id: str, task_data: TaskCreate, *, commit: bool = True):
+    project_service.lock_projects(db, owner_id, [project_id])
     project = (
         db.scalars(
             select(Project)
@@ -40,7 +42,7 @@ def create_task(db: Session, project_id: str, owner_id: str, task_data: TaskCrea
         stage = db.get(Stage, task_data.stage_id)
         if stage is None or stage.project_id != project_id:
             raise HTTPException(status_code=422, detail="Stage does not belong to this goal")
-    else:
+    elif "stage_id" not in task_data.model_fields_set:
         stage = _find_stage(project, completed=False)
 
     completed = bool(stage and stage.id == project.final_stage_id)
@@ -57,8 +59,11 @@ def create_task(db: Session, project_id: str, owner_id: str, task_data: TaskCrea
         completed_at=datetime.now(timezone.utc) if completed else None,
     )
     db.add(task)
-    db.commit()
-    db.refresh(task)
+    if commit:
+        db.commit()
+        db.refresh(task)
+    else:
+        db.flush()
     return get_task(db, task.id, owner_id)
 
 
@@ -200,8 +205,13 @@ def _replace_subtasks(db: Session, task: Task, submitted_subtasks: list[dict]):
     task.subtasks = updated_subtasks
 
 
-def update_task(db: Session, task_id: str, owner_id: str, task_updates: TaskUpdate):
+def update_task(db: Session, task_id: str, owner_id: str, task_updates: TaskUpdate, *, commit: bool = True):
     task = get_task(db, task_id, owner_id)
+    old_project_id = task.project_id
+    project_service.lock_projects(db, owner_id, [old_project_id, task_updates.project_id or old_project_id])
+    task = get_task(db, task_id, owner_id)
+    if task.project_id != old_project_id:
+        raise HTTPException(status_code=409, detail="Step changed goals while this update was waiting. Try again.")
     changes = task_updates.model_dump(exclude_unset=True)
     fields_set = task_updates.model_fields_set
     subtasks_data = changes.pop("subtasks", None)
@@ -276,15 +286,27 @@ def update_task(db: Session, task_id: str, owner_id: str, task_updates: TaskUpda
         _replace_subtasks(db, task, subtasks_data)
 
     try:
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
     except Exception:
-        db.rollback()
+        if commit:
+            db.rollback()
         raise HTTPException(status_code=500, detail="Could not save step") from None
     db.expire(task, ["stage"])
     return get_task(db, task.id, owner_id)
 
 
-def delete_task(db: Session, task_id: str, owner_id: str):
+def delete_task(db: Session, task_id: str, owner_id: str, *, commit: bool = True):
     task = get_task(db, task_id, owner_id)
+    original_project_id = task.project_id
+    project_service.lock_projects(db, owner_id, [original_project_id])
+    task = get_task(db, task_id, owner_id)
+    if task.project_id != original_project_id:
+        raise HTTPException(status_code=409, detail="Step changed goals while this deletion was waiting. Try again.")
     db.delete(task)
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()

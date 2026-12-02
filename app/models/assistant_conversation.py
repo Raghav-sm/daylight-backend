@@ -36,6 +36,11 @@ class AssistantConversation(Base):
         cascade="all, delete-orphan",
         order_by="AssistantMessage.position",
     )
+    approvals: Mapped[list["AssistantActionApproval"]] = relationship(
+        back_populates="conversation",
+        cascade="all, delete-orphan",
+        order_by="AssistantActionApproval.created_at",
+    )
 
 
 class AssistantMessage(Base):
@@ -58,6 +63,7 @@ class AssistantMessage(Base):
     project_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     model_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
     effort: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    activities: Mapped[list[dict]] = mapped_column(JSON, nullable=False, default=list)
     position: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)

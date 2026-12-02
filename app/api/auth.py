@@ -4,14 +4,14 @@ from sqlalchemy.orm import Session
 from app.config import SESSION_COOKIE_NAME, SESSION_COOKIE_SAMESITE, SESSION_COOKIE_SECURE
 from app.database import get_db
 from app.models import AuthSession, User
-from app.schemas.auth import AuthResponse, Credentials, ProfileUpdate, RegistrationCredentials
+from app.schemas.auth import AuthResponse, ChangePassword, Credentials, ProfileUpdate, RegistrationCredentials, SetPassword
 from app.security.dependencies import (
     get_current_session,
     get_current_user,
     require_csrf,
     require_allowed_origin,
 )
-from app.services import auth_service
+from app.services import auth_service, google_auth_service
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -75,6 +75,35 @@ def update_me(
     updated_user = auth_service.update_profile(db, user, changes)
     response.headers["Cache-Control"] = "no-store"
     return {"user": updated_user, "csrf_token": _auth_session.csrf_token}
+
+
+@router.post("/password/set", status_code=status.HTTP_204_NO_CONTENT)
+def set_password(
+    changes: SetPassword,
+    response: Response,
+    user: User = Depends(get_current_user),
+    auth_session: AuthSession = Depends(require_csrf),
+    db: Session = Depends(get_db),
+) -> None:
+    google_auth_service.consume_password_setup(db, auth_session)
+    auth_service.set_first_password(db, user, changes.new_password.get_secret_value())
+    db.commit()
+    response.headers["Cache-Control"] = "no-store"
+
+
+@router.post("/password/change", response_model=AuthResponse)
+def change_password(
+    changes: ChangePassword,
+    response: Response,
+    user: User = Depends(get_current_user),
+    _auth_session: AuthSession = Depends(require_csrf),
+    db: Session = Depends(get_db),
+):
+    token, csrf_token = auth_service.change_password(
+        db, user, changes.current_password.get_secret_value(), changes.new_password.get_secret_value(),
+    )
+    _set_session_cookie(response, token)
+    return {"user": user, "csrf_token": csrf_token}
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)

@@ -67,7 +67,7 @@ def test_consent_uses_this_browsers_session(client, db_engine):
     assert response.status_code == 200
     assert f'value="{client.headers["X-CSRF-Token"]}"' in response.text
     assert "Connect Claude to Daylight?" in response.text
-    assert "Read projects and tasks" in response.text
+    assert "Read goals and steps" in response.text
     assert "form-action 'self' https://claude.ai;" in response.headers["content-security-policy"]
 
 

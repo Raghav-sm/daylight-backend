@@ -1,18 +1,15 @@
 from fastmcp import FastMCP
 from fastmcp.server.auth import RemoteAuthProvider
 from fastmcp.server.dependencies import get_access_token
-from mcp.types import Icon
+from fastmcp.tools import FunctionTool
+from mcp.types import Icon, ToolAnnotations
 
-from app.assistant.actions import (
-    create_task_action,
-    list_project_tasks_action,
-    list_projects_action,
-    move_task_action,
-)
+from app.assistant.actions import run_action
+from app.assistant.tool_inputs import READ_TOOLS, TOOL_INPUTS
+from app.assistant.tools import TOOL_DESCRIPTIONS
 from app.config import BACKEND_PUBLIC_URL, FRONTEND_PUBLIC_URL
 from app.database import SessionLocal
 from app.mcp.auth import DaylightTokenVerifier
-
 
 auth = RemoteAuthProvider(
     token_verifier=DaylightTokenVerifier(),
@@ -31,6 +28,8 @@ mcp = FastMCP(
     auth=auth,
 )
 
+DESTRUCTIVE_TOOLS = {"delete_project", "delete_task", "delete_project_stage", "delete_subtask"}
+
 
 def _identity(required_scope: str) -> str:
     token = get_access_token()
@@ -39,33 +38,28 @@ def _identity(required_scope: str) -> str:
     return token.subject
 
 
-@mcp.tool
-def list_projects() -> list[dict]:
-    """List the signed-in user's goals, stages, and step counts."""
-    owner_id = _identity("daylight:read")
-    with SessionLocal() as db:
-        return list_projects_action(db, owner_id)
+def _register_tool(name: str, input_model: type):
+    required_scope = "daylight:read" if name in READ_TOOLS else "daylight:write"
+
+    def invoke(**arguments):
+        owner_id = _identity(required_scope)
+        with SessionLocal() as db:
+            return run_action(db, owner_id, name, arguments)
+
+    parameters = input_model.model_json_schema()
+    mcp.add_tool(FunctionTool(
+        name=name,
+        description=TOOL_DESCRIPTIONS[name],
+        parameters=parameters,
+        annotations=ToolAnnotations(
+            title=TOOL_DESCRIPTIONS[name],
+            read_only_hint=name in READ_TOOLS,
+            destructive_hint=name in DESTRUCTIVE_TOOLS,
+            open_world_hint=False,
+        ),
+        fn=invoke,
+    ))
 
 
-@mcp.tool
-def list_project_tasks(project_name: str) -> dict:
-    """List steps in one of the signed-in user's goals by exact goal name."""
-    owner_id = _identity("daylight:read")
-    with SessionLocal() as db:
-        return list_project_tasks_action(db, owner_id, project_name)
-
-
-@mcp.tool
-def create_task(project_name: str, title: str, notes: str = "", priority: str = "none") -> dict:
-    """Create a step in one of the signed-in user's goals."""
-    owner_id = _identity("daylight:write")
-    with SessionLocal() as db:
-        return create_task_action(db, owner_id, project_name, title, notes, priority)
-
-
-@mcp.tool
-def move_task(project_name: str, task_title: str, stage_name: str, current_stage: str | None = None) -> dict:
-    """Move a step to a stage in one of the signed-in user's goals."""
-    owner_id = _identity("daylight:write")
-    with SessionLocal() as db:
-        return move_task_action(db, owner_id, project_name, task_title, stage_name, current_stage)
+for _tool_name, _input_model in TOOL_INPUTS.items():
+    _register_tool(_tool_name, _input_model)

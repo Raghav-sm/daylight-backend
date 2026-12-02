@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import Field, field_validator
@@ -58,6 +58,17 @@ class AssistantChatRequest(APIModel):
         return value
 
 
+class AssistantToolActivity(APIModel):
+    id: str
+    tool_name: str
+    title: str
+    status: Literal[
+        "running", "completed", "failed", "awaiting_approval", "skipped", "cancelled", "expired", "stale"
+    ]
+    input: dict[str, Any] = Field(default_factory=dict)
+    output: Any | None = None
+
+
 class AssistantMessageRead(APIModel):
     id: str
     role: Literal["user", "assistant"]
@@ -66,6 +77,7 @@ class AssistantMessageRead(APIModel):
     project_name: str | None = None
     model_id: str | None = None
     effort: ReasoningEffort | None = None
+    activities: list["AssistantToolActivity"] = Field(default_factory=list)
     created_at: datetime
 
     @field_validator("effort", mode="before")
@@ -90,3 +102,23 @@ class AssistantConversationSummary(APIModel):
 
 class AssistantConversationRead(AssistantConversationSummary):
     messages: list[AssistantMessageRead] = Field(default_factory=list)
+    approvals: list["AssistantActionApprovalRead"] = Field(default_factory=list)
+
+
+class AssistantApprovalDecision(APIModel):
+    decision: Literal["approve", "cancel"]
+
+
+class AssistantActionApprovalPreview(APIModel):
+    title: str
+    fields: list[dict[str, str]] = Field(default_factory=list)
+    consequences: list[str] = Field(default_factory=list)
+    destructive: bool = False
+
+
+class AssistantActionApprovalRead(APIModel):
+    id: str
+    proposal_message_id: str
+    status: Literal["pending", "applied", "cancelled", "expired", "stale"]
+    expires_at: datetime
+    preview: AssistantActionApprovalPreview

@@ -25,6 +25,9 @@ class GoogleLoginTransaction(Base):
     linking_user_id: Mapped[str | None] = mapped_column(
         Uuid(as_uuid=False), ForeignKey("users.id", ondelete="CASCADE"), nullable=True
     )
+    auth_session_id: Mapped[str | None] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("auth_sessions.id", ondelete="CASCADE"), nullable=True, index=True
+    )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(

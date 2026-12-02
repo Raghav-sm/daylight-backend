@@ -1,16 +1,18 @@
 import re
 from datetime import datetime
 
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator
 
 from app.schemas.base import APIModel
 
 EMAIL_PATTERN = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+PASSWORD_MIN_LENGTH = 12
+PASSWORD_MAX_LENGTH = 128
 
 
 class Credentials(APIModel):
     email: str = Field(min_length=3, max_length=254)
-    password: str = Field(min_length=12, max_length=128)
+    password: str = Field(min_length=PASSWORD_MIN_LENGTH, max_length=PASSWORD_MAX_LENGTH)
 
     @field_validator("email")
     @classmethod
@@ -57,12 +59,21 @@ class AuthResponse(APIModel):
     csrf_token: str
 
 
+class SetPassword(APIModel):
+    new_password: SecretStr
+
+
+class ChangePassword(SetPassword):
+    current_password: SecretStr
+
+
 class GoogleAuthStatus(APIModel):
     configured: bool
     linked: bool
     linked_email: str | None = None
     has_password: bool
     can_unlink: bool
+    password_setup_ready: bool
 
 
 class GoogleLinkStartResponse(APIModel):

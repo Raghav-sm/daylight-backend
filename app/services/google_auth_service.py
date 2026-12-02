@@ -14,7 +14,7 @@ from joserfc import jwt
 from joserfc.errors import JoseError
 from joserfc.jwk import KeySet
 from joserfc.jwt import JWTClaimsRegistry
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -25,7 +25,7 @@ from app.config import (
     get_google_client_secret,
     is_google_auth_configured,
 )
-from app.models import GoogleIdentity, GoogleLoginTransaction, User
+from app.models import AuthSession, GoogleIdentity, GoogleLoginTransaction, User
 from app.schemas.auth import GoogleAuthStatus
 from app.security.dependencies import digest_token
 
@@ -33,6 +33,8 @@ GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs"
 GOOGLE_ISSUERS = ["https://accounts.google.com", "accounts.google.com"]
+PASSWORD_SETUP_MODE = "password_setup"
+PASSWORD_READY_MODE = "password_ready"
 logger = logging.getLogger(__name__)
 GOOGLE_TOKEN_ERRORS = {"invalid_client", "invalid_grant", "invalid_request", "unauthorized_client", "unsupported_grant_type"}
 ALLOWED_RETURN_PREFIXES = ("/dashboard", "/account", "/daylight", "/projects")
@@ -43,10 +45,11 @@ _jwks_cache: tuple[float, dict] | None = None
 
 
 class GoogleAuthError(Exception):
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, *, transaction: GoogleLoginTransaction | None = None):
         super().__init__(message)
         self.code = code
         self.message = message
+        self.transaction = transaction
 
 
 @dataclass(frozen=True)
@@ -209,6 +212,7 @@ def start_google_transaction(
     return_path: str,
     origin_page: str,
     linking_user_id: str | None = None,
+    auth_session_id: str | None = None,
     oauth_request_handle: str | None = None,
 ) -> tuple[str, str]:
     if not is_google_auth_configured():
@@ -227,6 +231,7 @@ def start_google_transaction(
         return_path=sanitize_return_path(return_path, default="/account" if mode == "link" else "/dashboard"),
         origin_page=sanitize_origin_page(origin_page, default="account" if mode == "link" else "login"),
         linking_user_id=linking_user_id,
+        auth_session_id=auth_session_id,
         oauth_request_handle=oauth_request_handle,
         expires_at=now + timedelta(seconds=GOOGLE_TX_MAX_AGE_SECONDS),
         created_at=now,
@@ -263,21 +268,22 @@ def consume_google_transaction(
     if transaction is None:
         raise GoogleAuthError("invalid_state", "Google sign-in session was not found. Please try again.")
 
-    if transaction.consumed_at is not None:
-        raise GoogleAuthError("invalid_state", "This Google sign-in attempt was already used. Please try again.")
-
-    now = datetime.now(timezone.utc)
-    if _normalize_utc(transaction.expires_at) <= now:
-        transaction.consumed_at = now
-        db.commit()
-        raise GoogleAuthError("expired", "Your Google sign-in attempt expired. Please try again.")
-
     expected_binding = transaction.browser_binding_hash
     actual_binding = digest_token(raw_browser_binding)
     if not hmac.compare_digest(expected_binding, actual_binding):
         raise GoogleAuthError("invalid_state", "Google sign-in must finish in the same browser that started it.")
 
-    transaction.consumed_at = now
+    now = datetime.now(timezone.utc)
+    if _normalize_utc(transaction.expires_at) <= now:
+        raise GoogleAuthError("expired", "Your Google sign-in attempt expired. Please try again.", transaction=transaction)
+
+    result = db.execute(
+        update(GoogleLoginTransaction)
+        .where(GoogleLoginTransaction.id == transaction.id, GoogleLoginTransaction.consumed_at.is_(None))
+        .values(consumed_at=now)
+    )
+    if result.rowcount != 1:
+        raise GoogleAuthError("invalid_state", "This Google sign-in attempt was already used. Please try again.")
     db.commit()
     return transaction
 
@@ -347,6 +353,9 @@ def resolve_google_login(db: Session, identity: GoogleVerifiedIdentity) -> User:
 
 
 def complete_google_link(db: Session, *, user: User, identity: GoogleVerifiedIdentity) -> GoogleIdentity:
+    if not identity.email_verified:
+        raise GoogleAuthError("unverified_email", "Verify your Google email before linking it.")
+
     existing_subject = db.scalar(
         select(GoogleIdentity).where(
             GoogleIdentity.provider == "google",
@@ -392,30 +401,63 @@ def complete_google_link(db: Session, *, user: User, identity: GoogleVerifiedIde
     return link
 
 
-def get_google_status(db: Session, user: User) -> GoogleAuthStatus:
-    linked = db.scalar(
+def get_linked_google_identity(db: Session, user_id: str) -> GoogleIdentity | None:
+    return db.scalar(
         select(GoogleIdentity).where(
-            GoogleIdentity.user_id == user.id,
+            GoogleIdentity.user_id == user_id,
             GoogleIdentity.provider == "google",
         )
     )
+
+
+def confirm_password_setup(
+    db: Session,
+    transaction: GoogleLoginTransaction,
+    user: User,
+    identity: GoogleVerifiedIdentity,
+) -> None:
+    linked = get_linked_google_identity(db, user.id)
+    if linked is None or identity.sub != linked.subject:
+        raise GoogleAuthError("wrong_google_account", "Choose the Google account linked to Daylight.")
+    if user.password_hash is not None:
+        raise GoogleAuthError("password_already_set", "Your account already has a password.")
+    transaction.mode = PASSWORD_READY_MODE
+    db.commit()
+
+
+def _password_setup_conditions(auth_session: AuthSession):
+    return (
+        GoogleLoginTransaction.auth_session_id == auth_session.id,
+        GoogleLoginTransaction.linking_user_id == auth_session.user_id,
+        GoogleLoginTransaction.mode == PASSWORD_READY_MODE,
+        GoogleLoginTransaction.expires_at > datetime.now(timezone.utc),
+    )
+
+
+def consume_password_setup(db: Session, auth_session: AuthSession) -> None:
+    result = db.execute(delete(GoogleLoginTransaction).where(*_password_setup_conditions(auth_session)))
+    if result.rowcount == 0:
+        raise HTTPException(403, "Confirm your linked Google account again to set a password.")
+
+
+def get_google_status(db: Session, user: User, auth_session: AuthSession) -> GoogleAuthStatus:
+    linked = get_linked_google_identity(db, user.id)
     has_password = bool(user.password_hash)
+    password_setup_ready = linked is not None and not has_password and bool(
+        db.scalar(select(GoogleLoginTransaction.id).where(*_password_setup_conditions(auth_session)).limit(1))
+    )
     return GoogleAuthStatus(
         configured=is_google_auth_configured(),
         linked=linked is not None,
         linked_email=linked.email_at_link_time if linked is not None else None,
         has_password=has_password,
         can_unlink=bool(linked is not None and has_password),
+        password_setup_ready=password_setup_ready,
     )
 
 
 def unlink_google_identity(db: Session, user: User) -> None:
-    linked = db.scalar(
-        select(GoogleIdentity).where(
-            GoogleIdentity.user_id == user.id,
-            GoogleIdentity.provider == "google",
-        )
-    )
+    linked = get_linked_google_identity(db, user.id)
     if linked is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No Google account is linked.")
     if not user.password_hash:

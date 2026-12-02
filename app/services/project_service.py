@@ -14,7 +14,7 @@ DEFAULT_STAGES = (
 )
 
 
-def create_project(db: Session, project_data: ProjectCreate, owner_id: str):
+def create_project(db: Session, project_data: ProjectCreate, owner_id: str, *, commit: bool = True):
     project = Project(
         name=project_data.name,
         color=project_data.color,
@@ -28,8 +28,11 @@ def create_project(db: Session, project_data: ProjectCreate, owner_id: str):
     db.flush()
     project.initial_stage_id = project.stages[0].id
     project.final_stage_id = project.stages[-1].id
-    db.commit()
-    db.refresh(project)
+    if commit:
+        db.commit()
+        db.refresh(project)
+    else:
+        db.flush()
     return get_project(db, project.id, owner_id)
 
 
@@ -103,10 +106,21 @@ def get_project(db: Session, project_id: str, owner_id: str):
     raise HTTPException(status_code=404, detail="Goal not found")
 
 
-def update_project(db: Session, project_id: str, project_data: ProjectUpdate, owner_id: str):
-    project = get_project(db, project_id, owner_id)
-    changes = project_data.model_dump(exclude_unset=True)
+def lock_projects(db: Session, owner_id: str, project_ids: list[str]) -> None:
+    if db.get_bind().dialect.name != "postgresql" or not project_ids:
+        return
+    rows = db.scalars(
+        select(Project)
+        .where(Project.owner_id == owner_id, Project.id.in_(set(project_ids)))
+        .order_by(Project.id)
+        .with_for_update()
+    ).all()
+    if len({row.id for row in rows}) != len(set(project_ids)):
+        raise HTTPException(status_code=404, detail="Goal not found")
 
+
+def calculate_project_stage_roles(project: Project, changes: dict) -> dict:
+    changes = dict(changes)
     stage_ids = {stage.id for stage in project.stages}
     for field in ("initial_stage_id", "final_stage_id"):
         if field in changes and changes[field] not in stage_ids:
@@ -115,13 +129,21 @@ def update_project(db: Session, project_id: str, project_data: ProjectUpdate, ow
     final_id = changes.get("final_stage_id", project.final_stage_id)
     if initial_id == final_id and len(stage_ids) > 1:
         if "initial_stage_id" in changes and "final_stage_id" not in changes:
-            final_id = project.initial_stage_id
-            changes["final_stage_id"] = final_id
+            changes["final_stage_id"] = project.initial_stage_id
         elif "final_stage_id" in changes and "initial_stage_id" not in changes:
-            initial_id = project.final_stage_id
-            changes["initial_stage_id"] = initial_id
+            changes["initial_stage_id"] = project.final_stage_id
         else:
             raise HTTPException(status_code=422, detail="Initial and final stages must be different")
+    return changes
+
+
+def update_project(db: Session, project_id: str, project_data: ProjectUpdate, owner_id: str, *, commit: bool = True):
+    lock_projects(db, owner_id, [project_id])
+    project = get_project(db, project_id, owner_id)
+    changes = project_data.model_dump(exclude_unset=True)
+
+    changes = calculate_project_stage_roles(project, changes)
+    final_id = changes.get("final_stage_id", project.final_stage_id)
 
     for field, value in changes.items():
         if value is None:
@@ -137,23 +159,32 @@ def update_project(db: Session, project_id: str, project_data: ProjectUpdate, ow
             else:
                 task.completed_at = None
 
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
+    db.expire(project, ["stages"])
     return get_project(db, project_id, owner_id)
 
 
-def reorder_project_stages(db: Session, project_id: str, stage_ids: list[str], owner_id: str):
+def reorder_project_stages(db: Session, project_id: str, stage_ids: list[str], owner_id: str, *, commit: bool = True):
+    lock_projects(db, owner_id, [project_id])
     project = get_project(db, project_id, owner_id)
     if len(stage_ids) != len(project.stages) or set(stage_ids) != {stage.id for stage in project.stages}:
         raise HTTPException(status_code=422, detail="Include every goal stage exactly once")
     positions = {stage_id: position for position, stage_id in enumerate(stage_ids)}
     for stage in project.stages:
         stage.position = positions[stage.id]
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     db.expire(project, ["stages"])
     return get_project(db, project_id, owner_id)
 
 
-def add_project_stage(db: Session, project_id: str, stage_data: StageCreate, owner_id: str):
+def add_project_stage(db: Session, project_id: str, stage_data: StageCreate, owner_id: str, *, commit: bool = True):
+    lock_projects(db, owner_id, [project_id])
     project = get_project(db, project_id, owner_id)
     stage_name = stage_data.name
     if any(stage.name.casefold() == stage_name.casefold() for stage in project.stages):
@@ -167,11 +198,16 @@ def add_project_stage(db: Session, project_id: str, stage_data: StageCreate, own
     )
     db.add(stage)
     try:
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
     except Exception:
-        db.rollback()
+        if commit:
+            db.rollback()
         raise HTTPException(status_code=409, detail="A stage with that name already exists") from None
-    db.refresh(stage)
+    if commit:
+        db.refresh(stage)
     return stage
 
 
@@ -181,24 +217,19 @@ def delete_project_stage(
     stage_id: str,
     target_stage_id: str | None,
     owner_id: str,
+    *,
+    commit: bool = True,
 ):
+    lock_projects(db, owner_id, [project_id])
     project = get_project(db, project_id, owner_id)
     stage = next((item for item in project.stages if item.id == stage_id), None)
     if stage is None:
         raise HTTPException(status_code=404, detail="Stage not found")
-    if len(project.stages) <= 1:
-            raise HTTPException(status_code=409, detail="A goal must have at least one stage")
-
-    task_count = db.scalar(select(func.count(Task.id)).where(Task.stage_id == stage.id)) or 0
-    target_stage = None
+    plan = calculate_stage_deletion(project, stage_id, target_stage_id, db)
+    task_count = len(plan["task_ids"])
     if task_count:
-        if target_stage_id is None:
-            raise HTTPException(status_code=409, detail="Choose another stage for the steps in this stage")
-        target_stage = next((item for item in project.stages if item.id == target_stage_id), None)
-        if target_stage is None or target_stage.id == stage.id:
-            raise HTTPException(status_code=422, detail="Choose a different stage in this goal")
         db.execute(
-            update(Task).where(Task.stage_id == stage.id).values(stage_id=target_stage.id)
+            update(Task).where(Task.stage_id == stage.id).values(stage_id=plan["target_stage_id"])
         )
 
     remaining_stages = [item for item in project.stages if item.id != stage.id]
@@ -212,10 +243,36 @@ def delete_project_stage(
     db.delete(stage)
     for position, remaining_stage in enumerate(remaining_stages):
         remaining_stage.position = position
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
+    db.expire(project, ["stages"])
 
 
-def delete_project(db: Session, project_id: str, owner_id: str):
+def calculate_stage_deletion(project: Project, stage_id: str, target_stage_id: str | None, db: Session) -> dict:
+    stage = next((item for item in project.stages if item.id == stage_id), None)
+    if stage is None:
+        raise HTTPException(status_code=404, detail="Stage not found")
+    if len(project.stages) <= 1:
+        raise HTTPException(status_code=409, detail="A goal must have at least one stage")
+    task_ids = list(db.scalars(select(Task.id).where(Task.stage_id == stage_id)))
+    target = next((item for item in project.stages if item.id == target_stage_id), None)
+    if task_ids and target is None:
+        raise HTTPException(status_code=409, detail="Choose another stage for the steps in this stage")
+    if task_ids and target.id == stage.id:
+        raise HTTPException(status_code=422, detail="Choose a different stage in this goal")
+    remaining = [item for item in project.stages if item.id != stage_id]
+    return {
+        "task_ids": task_ids,
+        "target_stage_id": target.id if target else None,
+        "initial_stage_id": remaining[0].id if project.initial_stage_id == stage.id else project.initial_stage_id,
+        "final_stage_id": remaining[-1].id if project.final_stage_id == stage.id else project.final_stage_id,
+    }
+
+
+def delete_project(db: Session, project_id: str, owner_id: str, *, commit: bool = True):
+    lock_projects(db, owner_id, [project_id])
     project = get_project(db, project_id, owner_id)
     has_tasks = db.scalar(select(exists().where(Task.project_id == project_id)))
     if has_tasks:
@@ -225,4 +282,7 @@ def delete_project(db: Session, project_id: str, owner_id: str):
         )
 
     db.delete(project)
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
